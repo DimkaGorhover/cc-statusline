@@ -73,12 +73,13 @@ To pin a release, add the tag to the URL: `git+https://github.com/DimkaGorhover/
 `$CLAUDE_CONFIG_DIR/settings.json`) at `cc-statusline render` and `cc-statusline render --subagent`.
 Claude Code 2.1.323 and later ignore `subagentStatusLine` (see the warning above).
 Claude Code finds the command on your PATH (`~/.local/bin` for uv, mise's shims), so upgrades never
-change settings.json. `setup` saves a backup to `settings.json.bak` first. If settings.json is a
-symlink, for example into a dotfiles repo, `setup` writes the file it points to.
+change settings.json. The first time, `setup` saves a backup to `settings.json.bak`, and it never
+overwrites that file. If settings.json is a symlink, for example into a dotfiles repo, `setup`
+writes the file it points to.
 
 If another status line is already configured, `setup` refuses and changes nothing. Rerun it with
-`-f` to replace that status line. Older entries that ran `statusline.py` directly are updated
-without `-f`.
+`-f` to replace that status line. Older entries that ran `statusline.py` from a `cc-statusline`
+clone are updated without `-f`.
 
 ## Upgrade
 

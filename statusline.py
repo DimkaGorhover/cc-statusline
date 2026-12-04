@@ -343,9 +343,10 @@ def setup_entries(bar_style: str, refresh: int, show: list[str] | None = None, i
 
 
 def is_ours(entry: Json) -> bool:
-    """This tool's entry, including older ones that ran statusline.py from a clone or ~/.claude/hooks."""
+    """This tool's entry, including older ones that ran statusline.py from a cc-statusline clone."""
     command = str(entry.get("command", "")) if isinstance(entry, dict) else ""
-    return command.startswith("cc-statusline") or "statusline.py" in command
+    # not any "statusline.py": that is a common name for a user's own script
+    return command.startswith("cc-statusline") or "cc-statusline/statusline.py" in command
 
 
 def load_settings(path: str) -> Json:
@@ -414,10 +415,12 @@ def cmd_setup(args: argparse.Namespace) -> int:
     if args.dry_run:
         print(f"dry run: {path} not written")
         return 0
-    if os.path.exists(path):
+    # keep the first backup: a later run would copy our own entries over the user's original
+    backup = os.path.exists(path) and not os.path.exists(path + ".bak")
+    if backup:
         shutil.copy2(path, path + ".bak")
     write_json(path, {**settings, **updates})
-    print(f"wrote {path}" + (f" (backup: {path}.bak)" if os.path.exists(path + ".bak") else ""))
+    print(f"wrote {path}" + (f" (backup: {path}.bak)" if backup else ""))
     return 0
 
 

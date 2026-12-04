@@ -351,3 +351,20 @@ def test_setup_rejects_invalid_json(settings: str) -> None:
 
 def test_setup_creates_missing_file(tmp_path: Path) -> None:
     assert setup(str(tmp_path / "new" / "settings.json")) == 0
+
+
+def test_setup_refuses_users_own_statusline_py(settings: str) -> None:
+    own = {"type": "command", "command": "python3 ~/.claude/statusline.py"}
+    write_json(settings, {"statusLine": own})
+    assert setup(settings) == 1
+    assert load_settings(settings) == {"statusLine": own}
+    hooks = {"type": "command", "command": "python3 ~/.claude/hooks/statusline.py"}
+    write_json(settings, {"statusLine": hooks})
+    assert setup(settings) == 1
+
+
+def test_setup_keeps_first_backup(settings: str) -> None:
+    write_json(settings, {"model": "opus"})
+    assert setup(settings) == 0
+    assert setup(settings, "--bar", "line") == 0
+    assert load_settings(settings + ".bak") == {"model": "opus"}  # the original, not run 1's output
