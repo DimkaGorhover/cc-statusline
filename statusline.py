@@ -311,6 +311,8 @@ def name_seg(t: Json) -> str:
 def render_subagents(data: Json) -> str:
     rows = []
     for t in data.get("tasks") or []:
+        if "id" not in t:  # a row without id is unusable; don't let it hide the others
+            continue
         segs = [
             name_seg(t),
             with_effort(pretty_model(t.get("model")), t.get("effort")) if t.get("model") else "",

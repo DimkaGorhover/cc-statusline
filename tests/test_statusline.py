@@ -368,3 +368,8 @@ def test_setup_keeps_first_backup(settings: str) -> None:
     assert setup(settings) == 0
     assert setup(settings, "--bar", "line") == 0
     assert load_settings(settings + ".bak") == {"model": "opus"}  # the original, not run 1's output
+
+
+def test_render_subagents_skips_task_without_id() -> None:
+    rows = render_subagents({"tasks": [{"id": "t1", "name": "a"}, {"name": "b"}]}).split("\n")
+    assert [json.loads(r)["id"] for r in rows] == ["t1"]
