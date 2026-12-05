@@ -16,9 +16,12 @@ from statusline import (
     CALENDAR,
     CHIP,
     CLOCK,
+    CPU,
     DIFF,
     DIM,
+    HOST,
     HOURGLASS,
+    MEMORY,
     PR,
     ROBOT,
     TIMER,
@@ -428,14 +431,12 @@ Pages purgeable:                               10000.
 Anonymous pages:                              610000.
 Pages occupied by compressor:                 200000.
 """
-    total = 1_000_000 * 16384
-    assert sl.parse_vm_stat(out, total) == pytest.approx(100)
-    assert sl.parse_vm_stat(out, 0) is None
-    assert sl.parse_vm_stat("", total) is None
+    assert sl.parse_vm_stat(out) == 1_000_000 * 16384
+    assert sl.parse_vm_stat("") is None
 
 
 def test_parse_meminfo() -> None:
-    assert sl.parse_meminfo("MemTotal:  1000 kB\nMemFree: 10 kB\nMemAvailable:  250 kB\n") == 75
+    assert sl.parse_meminfo("MemTotal:  1000 kB\nMemFree: 10 kB\nMemAvailable:  250 kB\n") == (750 * 1024, 1000 * 1024)
     assert sl.parse_meminfo("MemTotal:  1000 kB\n") is None  # kernels before 3.14
 
 
@@ -460,27 +461,63 @@ def test_battery_seg_low_is_red() -> None:
     assert sl.battery_seg({"pct": 90, "charging": False, "left": None}).startswith(sl.GREEN)
 
 
-def test_render_main_machine_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A desktop (no battery) with 12 cores at load 3, 21.4G of 32G used, named Mac."""
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-    monkeypatch.setattr(sl, "machine_stats", lambda: {"battery": None, "memory": 66.6})
+    monkeypatch.delenv("COLUMNS", raising=False)
+    monkeypatch.setattr(sl, "battery", lambda: None)
+    monkeypatch.setattr(sl, "memory", lambda: (int(21.4 * 2**30), 32 * 2**30))
     monkeypatch.setattr(sl.os, "getloadavg", lambda: (3.0, 0, 0))
     monkeypatch.setattr(sl.os, "cpu_count", lambda: 12)
     monkeypatch.setattr(sl.socket, "gethostname", lambda: "Mac.lan")
+
+
+MACHINE_LINE = f"{CPU} 25% │ {MEMORY} 21.4G/32G (67%) │ {HOST} Mac"
+
+
+@pytest.mark.usefixtures("machine")
+def test_render_main_machine_line(monkeypatch: pytest.MonkeyPatch) -> None:
     data = {"model": {"display_name": "Opus"}}
     assert strip(render_main(data, items=[])) == f"{ROBOT} Opus"  # opt-in: no line 3 by default
     monkeypatch.setattr(sl, "SHOW", {"host", "battery", "memory", "load"})
     # order is fixed; a desktop has no battery, so that segment is left out
-    assert strip(render_main(data, items=[])).splitlines()[1] == f"{sl.CPU} 25% │ {sl.MEMORY} 67% │ {sl.HOST} Mac"
+    assert strip(render_main(data, items=[])).splitlines()[1] == MACHINE_LINE
+    monkeypatch.setenv("COLUMNS", "500")
+    # no line 2 to join: the machine segments simply are line 2
+    assert strip(render_main(data, items=[])).splitlines()[1] == MACHINE_LINE
 
 
-def test_machine_stats_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-    calls: list[int] = []
-    monkeypatch.setattr(sl, "machine_stats", lambda: calls.append(1) or {"memory": 50.0})
-    monkeypatch.setattr(sl, "SHOW", {"memory"})
-    assert strip(sl.machine_line()[0]) == f"{sl.MEMORY} 50%"
+@pytest.mark.usefixtures("machine")
+def test_render_main_machine_joins_line2_when_it_fits(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sl, "SHOW", {"load", "memory", "host"})
+    data = {"rate_limits": {"five_hour": {"used_percentage": 23}}}
+    line2 = f"{CLOCK} 5h {F}{E * 4} 23%"
+    assert strip(render_main(data, items=[])) == f"{line2}\n{MACHINE_LINE}"  # no COLUMNS: never merge
+    merged = f"{line2} │ {MACHINE_LINE}"
+    # 4 columns of margin, and each Nerd Font icon may take 2 cells: 5h, the bar's 5, cpu, memory, host
+    need = sl.cells(merged) + 9 + 4
+    monkeypatch.setenv("COLUMNS", str(need))
+    assert strip(render_main(data, items=[])) == merged
+    monkeypatch.setenv("COLUMNS", str(need - 1))
+    assert strip(render_main(data, items=[])) == f"{line2}\n{MACHINE_LINE}"
+    monkeypatch.setenv("COLUMNS", "wide")
+    assert strip(render_main(data, items=[])) == f"{line2}\n{MACHINE_LINE}"
+
+
+@pytest.mark.usefixtures("machine")
+def test_only_battery_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(sl, "battery", lambda: calls.append("battery") or {"pct": 50, "charging": True, "left": None})
+    monkeypatch.setattr(sl, "memory", lambda: calls.append("memory") or (1, 2))
+    monkeypatch.setattr(sl, "SHOW", {"battery", "memory"})
     sl.machine_line()
-    assert len(calls) == 1
+    sl.machine_line()
+    assert calls == ["battery", "memory", "memory"]
+
+
+def test_gib() -> None:
+    assert (sl.gib(32 * 2**30), sl.gib(21.44 * 2**30), sl.gib(0.5 * 2**30)) == ("32G", "21.4G", "0.5G")
 
 
 def test_load_seg_without_getloadavg(monkeypatch: pytest.MonkeyPatch) -> None:

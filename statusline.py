@@ -4,7 +4,7 @@
 `render` (stdin: status line JSON) -> 2 or 3 lines:
   model | context used/window | session lines changed | branch or worktree (via `wt`) | PR
   5h limit | 7d limit | prompt cache [| session cost | session duration]
-  [battery | cpu load | memory | host]  (opt-in, macOS and Linux)
+  [battery | cpu load | memory | host]  (opt-in, macOS and Linux; joins line 2 when $COLUMNS has room)
 `render --subagent` (stdin: {"tasks": [...]}) -> one JSON line per task.
 Bars are Material Design circles by default; `--bar circles-fa` for Font Awesome circles, `--bar line` for ▬.
 `--show cost,duration,description,battery,load,memory,host` turns on the optional segments;
@@ -70,7 +70,7 @@ SHOW: set[str] = set()  # set from --show in main()
 ICONS = "nerd"  # set from --icons in main()
 
 WT_CACHE_TTL = 5  # seconds
-MACHINE_CACHE_TTL = 10  # seconds
+BATTERY_CACHE_TTL = 10  # seconds
 
 Json = dict[str, Any]  # a JSON object as json.load returns it
 T = TypeVar("T")
@@ -307,40 +307,45 @@ def sys_battery(root: str = "/sys/class/power_supply") -> Json | None:
     return None
 
 
-def parse_vm_stat(out: str, total: int) -> float | None:
-    """macOS used memory %, as Activity Monitor counts it: app (anonymous - purgeable) + wired + compressed."""
+def parse_vm_stat(out: str) -> int | None:
+    """macOS used memory bytes, as Activity Monitor counts it: app (anonymous - purgeable) + wired + compressed."""
     size = re.search(r"page size of (\d+) bytes", out)
     pages = {k.strip('"'): int(v) for k, v in re.findall(r"^(.+?):\s+(\d+)\.$", out, re.M)}
     keys = ("Anonymous pages", "Pages purgeable", "Pages wired down", "Pages occupied by compressor")
-    if not size or not total or not all(k in pages for k in keys):
+    if not size or not all(k in pages for k in keys):
         return None
     app = pages["Anonymous pages"] - pages["Pages purgeable"]
-    used = (app + pages["Pages wired down"] + pages["Pages occupied by compressor"]) * int(size.group(1))
-    return used * 100 / total
+    return (app + pages["Pages wired down"] + pages["Pages occupied by compressor"]) * int(size.group(1))
 
 
-def parse_meminfo(out: str) -> float | None:
-    """Linux used memory %: 1 - MemAvailable / MemTotal."""
+def parse_meminfo(out: str) -> tuple[int, int] | None:
+    """Linux (used, total) memory bytes: used = MemTotal - MemAvailable."""
     kb = {k: int(v) for k, v in re.findall(r"^(\w+):\s+(\d+)", out, re.M)}
     if not kb.get("MemTotal") or "MemAvailable" not in kb:
         return None
-    return 100 - kb["MemAvailable"] * 100 / kb["MemTotal"]
+    return (kb["MemTotal"] - kb["MemAvailable"]) * 1024, kb["MemTotal"] * 1024
 
 
-def machine_stats() -> Json:
-    """Battery and memory, the stats that cost a subprocess; empty on other OSes."""
+def battery() -> Json | None:
+    if sys.platform == "darwin":
+        return parse_pmset(run_out(["pmset", "-g", "batt"]))
+    return sys_battery() if sys.platform.startswith("linux") else None
+
+
+def memory() -> tuple[int, int] | None:
+    """(used, total) bytes; None on other OSes. Not cached: it should move with the work."""
     if sys.platform == "darwin":
         try:
             total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
         except (OSError, ValueError):
-            total = 0
-        return {
-            "battery": parse_pmset(run_out(["pmset", "-g", "batt"])),
-            "memory": parse_vm_stat(run_out(["vm_stat"]), total),
-        }
-    if sys.platform.startswith("linux"):
-        return {"battery": sys_battery(), "memory": parse_meminfo(read("/proc/meminfo"))}
-    return {}
+            return None
+        used = parse_vm_stat(run_out(["vm_stat"]))
+        return (used, total) if used is not None and total else None
+    return parse_meminfo(read("/proc/meminfo")) if sys.platform.startswith("linux") else None
+
+
+def gib(n: float) -> str:
+    return f"{n / 2**30:.1f}".rstrip("0").rstrip(".") + "G"
 
 
 def battery_seg(b: Json | None) -> str:
@@ -365,10 +370,12 @@ def load_seg() -> str:
     return c(level(pct), f"{'🧠' if ICONS == 'emoji' else CPU} {pct:.0f}%")
 
 
-def memory_seg(pct: float | None) -> str:
-    if pct is None:
+def memory_seg(mem: tuple[int, int] | None) -> str:
+    if not mem:
         return ""
-    return c(level(pct), f"{'💾' if ICONS == 'emoji' else MEMORY} {pct:.0f}%")
+    used, total = mem
+    pct = used * 100 / total
+    return c(level(pct), f"{'💾' if ICONS == 'emoji' else MEMORY} {gib(used)}/{gib(total)} ({pct:.0f}%)")
 
 
 def host_seg() -> str:
@@ -376,15 +383,11 @@ def host_seg() -> str:
 
 
 def machine_line() -> list[str]:
-    stats = (
-        cached(f"machine-{socket.gethostname()}.json", MACHINE_CACHE_TTL, machine_stats)
-        if {"battery", "memory"} & SHOW
-        else {}
-    )
     segs = {
-        "battery": lambda: battery_seg(stats.get("battery")),
+        # cached: pmset is the slow one, and the charge barely moves in 10 seconds
+        "battery": lambda: battery_seg(cached(f"battery-{socket.gethostname()}.json", BATTERY_CACHE_TTL, battery)),
         "load": load_seg,
-        "memory": lambda: memory_seg(stats.get("memory")),
+        "memory": lambda: memory_seg(memory()),
         "host": host_seg,
     }
     return [segs[k]() for k in MACHINE if k in SHOW]
@@ -442,7 +445,21 @@ def render_main(data: Json, now: float | None = None, items: list[Json] | None =
         cost_seg(cost) if "cost" in SHOW else "",
         session_seg(cost) if "duration" in SHOW else "",
     ]
-    return "\n".join(SEP.join(s for s in line if s) for line in (line1, line2, machine_line()) if any(line))
+    lines = [SEP.join(s for s in line if s) for line in (line1, line2, machine_line())]
+    if lines[1] and lines[2] and fits(lines[1] + SEP + lines[2]):
+        lines[1:] = [lines[1] + SEP + lines[2]]
+    return "\n".join(line for line in lines if line)
+
+
+def fits(text: str) -> bool:
+    """Room for text on one row of $COLUMNS (set by Claude Code); False when unknown."""
+    try:
+        columns = int(os.environ["COLUMNS"])
+    except (KeyError, ValueError):
+        return False
+    # Claude Code needs 4 columns of margin; Nerd Font icons (private use) may draw 2 cells wide
+    icons = sum(unicodedata.category(ch) == "Co" for ch in text)
+    return cells(text) + icons <= columns - 4
 
 
 def name_seg(t: Json) -> str:

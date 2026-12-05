@@ -40,10 +40,16 @@ Line 3, off by default, shows the machine Claude runs on. Turn on any of these w
   on battery: `󰂂 90% 5h19m`. It turns yellow below 50% and red below 20%. Hidden when there is no
   battery.
 - **CPU load** (`load`): the 1-minute load average divided by the number of cores, as a percentage
-- **Memory** (`memory`): used memory as a percentage, counted the way Activity Monitor does on macOS
+- **Memory** (`memory`): used and total memory, counted the way Activity Monitor does on macOS:
+  `17.4G/32G (54%)`
 - **Host** (`host`): the short hostname, which helps tell machines apart over SSH
 
-Battery and memory work on macOS and Linux. They're cached for 10 seconds next to the `wt` cache.
+Battery and memory work on macOS and Linux. Battery is cached for 10 seconds next to the `wt` cache;
+load and memory are read fresh on every render.
+
+When the terminal is wide enough, line 3 joins the end of line 2 instead. It must fit in the width
+Claude Code reports, minus 4 columns, with each icon counted as 2 columns in case your font draws it
+wide.
 
 Each segment is hidden when Claude Code doesn't send its data. The colors go green, yellow and
 red at 50% and 80%.
