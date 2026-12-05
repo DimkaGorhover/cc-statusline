@@ -28,6 +28,7 @@ from statusline import (
     TREE,
     bar,
     cache_seg,
+    context_seg,
     duration,
     human,
     load_settings,
@@ -88,6 +89,23 @@ def test_duration(seconds: int, want: str) -> None:
 )
 def test_pretty_model(model_id: str, want: str) -> None:
     assert pretty_model(model_id) == want
+
+
+@pytest.mark.parametrize(
+    ("used", "window", "used_pct", "want"),
+    [
+        # auto-compact at 400k on a 1M model: % and bar count toward 400k
+        (180_000, 1_000_000, 45, "180k/400k·1M (45%)"),
+        # auto-compact window equals the full window: one number
+        (180_000, 200_000, 90, "180k/200k (90%)"),
+        # no used_percentage yet: % of the full window
+        (180_000, 1_000_000, None, "180k/1M (18%)"),
+        # integer % too coarse to derive the window: hide it, keep Claude Code's %
+        (8_000, 1_000_000, 2, "8k/1M (2%)"),
+    ],
+)
+def test_context_seg_auto_compact(used: int, window: int, used_pct: int | None, want: str) -> None:
+    assert strip(context_seg(used, window, used_pct)).endswith(want)
 
 
 def test_render_main_linked_worktree() -> None:

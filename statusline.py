@@ -140,11 +140,21 @@ def pretty_model(model_id: str | None) -> str:
     return f"{name.capitalize()} {major}" + (f".{minor}" if minor else "")
 
 
-def context_seg(used: int, window: int | None) -> str:
+def context_seg(used: int, window: int | None, used_pct: float | None = None) -> str:
+    """used_pct is Claude Code's own figure: % of the auto-compact window (v2.1.336+),
+    else of the full window. The auto-compact window is backed out of it and shown
+    as `used/auto·window` when it differs from the full window."""
     if not window:
         return ""
-    pct = used * 100 / window
-    return c(level(pct), f"{CHIP} {bar(pct)} {human(used)}/{human(window)} ({pct:.0f}%)")
+    total = human(window)
+    if not used_pct:
+        used_pct = used * 100 / window
+    elif used_pct >= 10:  # below that an integer % is too coarse to snap reliably
+        # snap to 100k: auto gives 200k/400k/1M, /autocompact floors at 100k
+        auto = min(window, max(100_000, round(used * 100 / used_pct / 100_000) * 100_000))
+        if auto != window:
+            total = f"{human(auto)}·{total}"
+    return c(level(used_pct), f"{CHIP} {bar(used_pct)} {human(used)}/{total} ({used_pct:.0f}%)")
 
 
 def changes_seg(cost: Json) -> str:
@@ -431,7 +441,7 @@ def render_main(data: Json, now: float | None = None, items: list[Json] | None =
         items = wt_items(cwd)
     line1 = [
         with_effort(c(CYAN, f"{ROBOT} {model}"), (data.get("effort") or {}).get("level")) if model else "",
-        context_seg(used, ctx.get("context_window_size")),
+        context_seg(used, ctx.get("context_window_size"), ctx.get("used_percentage")),
         changes_seg(cost),
         git_seg(items),
         pr_seg(data.get("pr")),

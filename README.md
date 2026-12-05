@@ -18,7 +18,10 @@ with no dependencies.
 Line 1:
 
 - **Model and effort**: `Haiku 5.5 · low`
-- **Context**: how much of the context window is used, as a bar, token counts and a percentage
+- **Context**: how much of the context window is used, as a bar, token counts and a percentage.
+  The bar and percentage count toward auto-compaction, as Claude Code reports it. When the
+  auto-compact window is smaller than the model's window, both are shown: `180k/400k·1M (45%)`.
+  Subagent rows show the model's full window
 - **Lines changed** this session: `+12 -3`, shown only after the first edit
 - **Branch or worktree**, from [`wt`](https://github.com/max-sixty/worktrunk):
   - `●` when there are uncommitted changes
