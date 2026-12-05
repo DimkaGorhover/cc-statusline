@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Claude Code status line.
 
-`render` (stdin: status line JSON) -> 2 lines:
+`render` (stdin: status line JSON) -> 2 or 3 lines:
   model | context used/window | session lines changed | branch or worktree (via `wt`) | PR
   5h limit | 7d limit | prompt cache [| session cost | session duration]
+  [battery | cpu load | memory | host]  (opt-in, macOS and Linux)
 `render --subagent` (stdin: {"tasks": [...]}) -> one JSON line per task.
 Bars are Material Design circles by default; `--bar circles-fa` for Font Awesome circles, `--bar line` for ▬.
-`--show cost,duration,description` turns on the optional segments; `--icons emoji` for subagent status.
+`--show cost,duration,description,battery,load,memory,host` turns on the optional segments;
+`--icons emoji` for subagent status and line 3.
 
 `setup` points statusLine and subagentStatusLine in settings.json at the `cc-statusline` command.
 """
@@ -20,13 +22,14 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import traceback
 import unicodedata
-from typing import Any, NoReturn
+from typing import Any, Callable, NoReturn, TypeVar
 
 # Nerd Font glyphs
 ROBOT = "\U000f06a9"  # nf-md-robot
@@ -39,6 +42,13 @@ CALENDAR = "\U000f00ed"  # nf-md-calendar
 HOURGLASS = "\U000f051f"  # nf-md-timer_sand
 TIMER = "\U000f051b"  # nf-md-timer_outline
 PR = "\uf407"  # nf-oct-git_pull_request
+CPU = "\uf4bc"  # nf-oct-cpu
+MEMORY = "\U000f035b"  # nf-md-memory
+HOST = "\uf108"  # nf-fa-desktop
+BATTERY_CHARGING = "\U000f0084"  # nf-md-battery_charging
+BATTERY_EMPTY = "\U000f008e"  # nf-md-battery_outline
+# nf-md-battery_10 .. battery_90, then battery (full)
+BATTERY_LEVELS = [chr(0xF007A + i) for i in range(9)] + ["\U000f0079"]
 # (full, half, empty), each from one icon set: Unicode ◐ is missing from many Nerd Fonts and
 # falls back to another font with a different baseline
 CIRCLES = {
@@ -54,13 +64,16 @@ SEP = f" {DIM}│{RESET} "
 ANSI = re.compile(r"\033\[[0-9;]*m")
 BARS = (*CIRCLES, "line")
 BAR_STYLE = "circles"  # set from --bar in main()
-OPTIONAL = ("cost", "duration", "description")
+MACHINE = ("battery", "load", "memory", "host")  # line 3, in this order
+OPTIONAL = ("cost", "duration", "description", *MACHINE)
 SHOW: set[str] = set()  # set from --show in main()
 ICONS = "nerd"  # set from --icons in main()
 
 WT_CACHE_TTL = 5  # seconds
+MACHINE_CACHE_TTL = 10  # seconds
 
 Json = dict[str, Any]  # a JSON object as json.load returns it
+T = TypeVar("T")
 
 # review_state -> (color, mark)
 PR_STATES = {
@@ -175,38 +188,47 @@ def trim(text: str, width: int) -> str:
     return out + "…"
 
 
-def wt_items(cwd: str) -> list[Json]:
-    """`wt list` items for cwd's repo, cached on disk for WT_CACHE_TTL seconds."""
+def cached(name: str, ttl: float, fetch: Callable[[], T]) -> T:
+    """fetch(), cached on disk for ttl seconds; each render is a new process, so memory won't do."""
     # per-user cache dir: a predictable name in a shared /tmp could be pre-planted as a symlink
     folder = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "cc-statusline")
-    path = os.path.join(folder, f"wt-{hashlib.sha1(cwd.encode()).hexdigest()[:16]}.json")
+    path = os.path.join(folder, name)
     try:
-        if time.time() - os.path.getmtime(path) < WT_CACHE_TTL:
+        if time.time() - os.path.getmtime(path) < ttl:
             with open(path) as f:
                 return json.load(f)
     except (OSError, ValueError):
         pass
-    items = []
-    wt = shutil.which("wt")
-    if wt:
-        try:
-            out = subprocess.run(
-                [wt, "-C", cwd, "list", "--format=json"],
-                capture_output=True,
-                text=True,
-                timeout=2,
-            )
-            if out.returncode == 0:
-                items = json.loads(out.stdout).get("items", [])
-        except (OSError, subprocess.TimeoutExpired, ValueError):
-            pass
+    value = fetch()
     try:
         os.makedirs(folder, exist_ok=True)
         with open(path, "w") as f:
-            json.dump(items, f)
+            json.dump(value, f)
     except OSError:
         pass
-    return items
+    return value
+
+
+def run_out(cmd: list[str]) -> str:
+    """stdout of cmd, or "" when it is missing, fails or hangs."""
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return out.stdout if out.returncode == 0 else ""
+
+
+def wt_items(cwd: str) -> list[Json]:
+    """`wt list` items for cwd's repo, cached on disk for WT_CACHE_TTL seconds."""
+
+    def fetch() -> list[Json]:
+        wt = shutil.which("wt")
+        try:
+            return json.loads(run_out([wt, "-C", cwd, "list", "--format=json"]) or "{}").get("items", []) if wt else []
+        except ValueError:
+            return []
+
+    return cached(f"wt-{hashlib.sha1(cwd.encode()).hexdigest()[:16]}.json", WT_CACHE_TTL, fetch)
 
 
 def git_seg(items: list[Json]) -> str:
@@ -241,6 +263,131 @@ def others_seg(items: list[Json]) -> str:
     if not counts:
         return ""
     return c(BLUE, TREE) + " " + " ".join(f"{n}{m}" for m, n in counts.items())
+
+
+def parse_pmset(out: str) -> Json | None:
+    """`pmset -g batt` -> {pct, charging, left (seconds or None)}; None without a battery."""
+    m = re.search(r"InternalBattery.*?(\d+)%; ([^;]+);(?: (\d+):(\d+) remaining)?", out)
+    if not m:
+        return None
+    pct, state, h, mins = m.groups()
+    charging = state.strip() != "discharging"
+    left = int(h) * 3600 + int(mins) * 60 if h and not charging else None
+    return {"pct": int(pct), "charging": charging, "left": left}
+
+
+def read(path: str) -> str:
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def sys_battery(root: str = "/sys/class/power_supply") -> Json | None:
+    """Linux: the first BAT* in /sys/class/power_supply; None without one."""
+    try:
+        bats = sorted(n for n in os.listdir(root) if n.startswith("BAT"))
+    except OSError:
+        return None
+    for name in bats:
+        d = os.path.join(root, name)
+        pct = read(os.path.join(d, "capacity"))
+        if not pct.isdigit():
+            continue
+        charging = read(os.path.join(d, "status")) != "Discharging"
+        left = None
+        # energy_* (µWh/µW) or charge_* (µAh/µA), depending on the driver
+        for now_f, rate_f in (("energy_now", "power_now"), ("charge_now", "current_now")):
+            now, rate = read(os.path.join(d, now_f)), read(os.path.join(d, rate_f))
+            if not charging and now.isdigit() and rate.isdigit() and int(rate):
+                left = int(now) * 3600 // int(rate)
+                break
+        return {"pct": int(pct), "charging": charging, "left": left}
+    return None
+
+
+def parse_vm_stat(out: str, total: int) -> float | None:
+    """macOS used memory %, as Activity Monitor counts it: app (anonymous - purgeable) + wired + compressed."""
+    size = re.search(r"page size of (\d+) bytes", out)
+    pages = {k.strip('"'): int(v) for k, v in re.findall(r"^(.+?):\s+(\d+)\.$", out, re.M)}
+    keys = ("Anonymous pages", "Pages purgeable", "Pages wired down", "Pages occupied by compressor")
+    if not size or not total or not all(k in pages for k in keys):
+        return None
+    app = pages["Anonymous pages"] - pages["Pages purgeable"]
+    used = (app + pages["Pages wired down"] + pages["Pages occupied by compressor"]) * int(size.group(1))
+    return used * 100 / total
+
+
+def parse_meminfo(out: str) -> float | None:
+    """Linux used memory %: 1 - MemAvailable / MemTotal."""
+    kb = {k: int(v) for k, v in re.findall(r"^(\w+):\s+(\d+)", out, re.M)}
+    if not kb.get("MemTotal") or "MemAvailable" not in kb:
+        return None
+    return 100 - kb["MemAvailable"] * 100 / kb["MemTotal"]
+
+
+def machine_stats() -> Json:
+    """Battery and memory, the stats that cost a subprocess; empty on other OSes."""
+    if sys.platform == "darwin":
+        try:
+            total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+        except (OSError, ValueError):
+            total = 0
+        return {
+            "battery": parse_pmset(run_out(["pmset", "-g", "batt"])),
+            "memory": parse_vm_stat(run_out(["vm_stat"]), total),
+        }
+    if sys.platform.startswith("linux"):
+        return {"battery": sys_battery(), "memory": parse_meminfo(read("/proc/meminfo"))}
+    return {}
+
+
+def battery_seg(b: Json | None) -> str:
+    if not b:
+        return ""
+    pct = b["pct"]
+    if ICONS == "emoji":
+        icon = "🔌" if b["charging"] else "🪫" if pct < 20 else "🔋"
+    elif b["charging"]:
+        icon = BATTERY_CHARGING
+    else:
+        icon = BATTERY_LEVELS[int(pct / 10 + 0.5) - 1] if pct >= 5 else BATTERY_EMPTY
+    seg = c(level(100 - pct), f"{icon} {pct}%")  # inverted: low charge is the warning
+    return seg + c(DIM, f" {duration(b['left'])}") if b.get("left") else seg
+
+
+def load_seg() -> str:
+    try:
+        pct = os.getloadavg()[0] * 100 / (os.cpu_count() or 1)
+    except (OSError, AttributeError):  # Windows has no getloadavg
+        return ""
+    return c(level(pct), f"{'🧠' if ICONS == 'emoji' else CPU} {pct:.0f}%")
+
+
+def memory_seg(pct: float | None) -> str:
+    if pct is None:
+        return ""
+    return c(level(pct), f"{'💾' if ICONS == 'emoji' else MEMORY} {pct:.0f}%")
+
+
+def host_seg() -> str:
+    return f"{'💻' if ICONS == 'emoji' else HOST} {socket.gethostname().split('.')[0]}"
+
+
+def machine_line() -> list[str]:
+    stats = (
+        cached(f"machine-{socket.gethostname()}.json", MACHINE_CACHE_TTL, machine_stats)
+        if {"battery", "memory"} & SHOW
+        else {}
+    )
+    segs = {
+        "battery": lambda: battery_seg(stats.get("battery")),
+        "load": load_seg,
+        "memory": lambda: memory_seg(stats.get("memory")),
+        "host": host_seg,
+    }
+    return [segs[k]() for k in MACHINE if k in SHOW]
 
 
 def cache_seg(pc: Json | None, now: float) -> str:
@@ -295,7 +442,7 @@ def render_main(data: Json, now: float | None = None, items: list[Json] | None =
         cost_seg(cost) if "cost" in SHOW else "",
         session_seg(cost) if "duration" in SHOW else "",
     ]
-    return "\n".join(SEP.join(s for s in line if s) for line in (line1, line2) if any(line))
+    return "\n".join(SEP.join(s for s in line if s) for line in (line1, line2, machine_line()) if any(line))
 
 
 def name_seg(t: Json) -> str:
@@ -476,7 +623,7 @@ def add_display_args(p: argparse.ArgumentParser) -> None:
         metavar="LIST",
         help=f"comma-separated optional segments: {', '.join(OPTIONAL)}",
     )
-    p.add_argument("--icons", choices=("nerd", "emoji"), default="nerd", help="subagent status icons (nerd)")
+    p.add_argument("--icons", choices=("nerd", "emoji"), default="nerd", help="subagent status and line 3 icons (nerd)")
 
 
 def parser() -> argparse.ArgumentParser:

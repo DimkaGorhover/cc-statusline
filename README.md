@@ -34,6 +34,17 @@ Line 2:
 - **Prompt cache**: time until it goes cold
 - **Session cost and duration**: `$1.23`, `1h02m`, off by default (`--show cost,duration`)
 
+Line 3, off by default, shows the machine Claude runs on. Turn on any of these with `--show`:
+
+- **Battery** (`battery`): charge with an icon for its level, `󰂄` while charging, and time left while
+  on battery: `󰂂 90% 5h19m`. It turns yellow below 50% and red below 20%. Hidden when there is no
+  battery.
+- **CPU load** (`load`): the 1-minute load average divided by the number of cores, as a percentage
+- **Memory** (`memory`): used memory as a percentage, counted the way Activity Monitor does on macOS
+- **Host** (`host`): the short hostname, which helps tell machines apart over SSH
+
+Battery and memory work on macOS and Linux. They're cached for 10 seconds next to the `wt` cache.
+
 Each segment is hidden when Claude Code doesn't send its data. The colors go green, yellow and
 red at 50% and 80%.
 
@@ -102,8 +113,8 @@ cc-statusline --version
 | Option                 | Default                    | Description                                                                          |
 | ---------------------- | -------------------------- | ------------------------------------------------------------------------------------ |
 | `--bar STYLE`          | `circles`                  | Bar style: `circles` (Material Design), `circles-fa` (Font Awesome) or `line` (`▬`) |
-| `--show LIST`          |                            | Optional segments, comma-separated: `cost`, `duration`, `description`               |
-| `--icons SET`          | `nerd`                     | Subagent status icons: `nerd` (Nerd Font) or `emoji`                                 |
+| `--show LIST`          |                            | Optional segments, comma-separated: `cost`, `duration`, `description`, `battery`, `load`, `memory`, `host` |
+| `--icons SET`          | `nerd`                     | Icons for subagent status and line 3: `nerd` (Nerd Font) or `emoji`                  |
 | `--refresh-interval N` | `60`                       | `refreshInterval` for statusLine, in seconds; `0` leaves it unset                    |
 | `--settings PATH`      | `~/.claude/settings.json`  | Settings file to write                                                               |
 | `--dry-run`            |                            | Show the changes without writing                                                     |

@@ -373,3 +373,116 @@ def test_setup_keeps_first_backup(settings: str) -> None:
 def test_render_subagents_skips_task_without_id() -> None:
     rows = render_subagents({"tasks": [{"id": "t1", "name": "a"}, {"name": "b"}]}).split("\n")
     assert [json.loads(r)["id"] for r in rows] == ["t1"]
+
+
+PMSET = """Now drawing from '{src}'
+ -InternalBattery-0 (id=23658595)\t{body}\tpresent: true
+"""
+
+
+@pytest.mark.parametrize(
+    ("src", "body", "want"),
+    [
+        ("Battery Power", "95%; discharging; 7:46 remaining", {"pct": 95, "charging": False, "left": 27960}),
+        ("Battery Power", "40%; discharging; (no estimate)", {"pct": 40, "charging": False, "left": None}),
+        ("AC Power", "60%; charging; 1:10 remaining", {"pct": 60, "charging": True, "left": None}),
+        ("AC Power", "100%; charged; 0:00 remaining", {"pct": 100, "charging": True, "left": None}),
+        ("AC Power", "80%; AC attached; not charging", {"pct": 80, "charging": True, "left": None}),
+    ],
+)
+def test_parse_pmset(src: str, body: str, want: dict) -> None:
+    assert sl.parse_pmset(PMSET.format(src=src, body=body)) == want
+
+
+def test_parse_pmset_desktop() -> None:
+    assert sl.parse_pmset("Now drawing from 'AC Power'\n") is None
+    assert sl.parse_pmset("") is None
+
+
+def test_sys_battery(tmp_path: Path) -> None:
+    assert sl.sys_battery(str(tmp_path / "missing")) is None
+    (tmp_path / "AC").mkdir()
+    assert sl.sys_battery(str(tmp_path)) is None  # desktop: no BAT*
+    bat = tmp_path / "BAT0"
+    bat.mkdir()
+    for name, value in {
+        "capacity": "42",
+        "status": "Discharging",
+        "energy_now": "30000000",
+        "power_now": "10000000",
+    }.items():
+        (bat / name).write_text(value + "\n")
+    assert sl.sys_battery(str(tmp_path)) == {"pct": 42, "charging": False, "left": 3 * 3600}
+    (bat / "power_now").write_text("0\n")  # no rate yet
+    assert sl.sys_battery(str(tmp_path)) == {"pct": 42, "charging": False, "left": None}
+    (bat / "status").write_text("Charging\n")
+    assert sl.sys_battery(str(tmp_path)) == {"pct": 42, "charging": True, "left": None}
+
+
+def test_parse_vm_stat() -> None:
+    out = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                                    18626.
+Pages wired down:                             200000.
+Pages purgeable:                               10000.
+"Translation faults":                     6526192428.
+Anonymous pages:                              610000.
+Pages occupied by compressor:                 200000.
+"""
+    total = 1_000_000 * 16384
+    assert sl.parse_vm_stat(out, total) == pytest.approx(100)
+    assert sl.parse_vm_stat(out, 0) is None
+    assert sl.parse_vm_stat("", total) is None
+
+
+def test_parse_meminfo() -> None:
+    assert sl.parse_meminfo("MemTotal:  1000 kB\nMemFree: 10 kB\nMemAvailable:  250 kB\n") == 75
+    assert sl.parse_meminfo("MemTotal:  1000 kB\n") is None  # kernels before 3.14
+
+
+@pytest.mark.parametrize(
+    ("battery", "icons", "want"),
+    [
+        ({"pct": 95, "charging": False, "left": 27960}, "nerd", "\U000f0079 95% 7h46m"),
+        ({"pct": 33, "charging": False, "left": None}, "nerd", "\U000f007c 33%"),
+        ({"pct": 3, "charging": False, "left": None}, "nerd", f"{sl.BATTERY_EMPTY} 3%"),
+        ({"pct": 60, "charging": True, "left": None}, "nerd", f"{sl.BATTERY_CHARGING} 60%"),
+        ({"pct": 15, "charging": False, "left": 600}, "emoji", "🪫 15% 10m"),
+        ({"pct": 60, "charging": True, "left": None}, "emoji", "🔌 60%"),
+    ],
+)
+def test_battery_seg(battery: dict, icons: str, want: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sl, "ICONS", icons)
+    assert strip(sl.battery_seg(battery)) == want
+
+
+def test_battery_seg_low_is_red() -> None:
+    assert sl.battery_seg({"pct": 15, "charging": False, "left": None}).startswith(sl.RED)
+    assert sl.battery_seg({"pct": 90, "charging": False, "left": None}).startswith(sl.GREEN)
+
+
+def test_render_main_machine_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setattr(sl, "machine_stats", lambda: {"battery": None, "memory": 66.6})
+    monkeypatch.setattr(sl.os, "getloadavg", lambda: (3.0, 0, 0))
+    monkeypatch.setattr(sl.os, "cpu_count", lambda: 12)
+    monkeypatch.setattr(sl.socket, "gethostname", lambda: "Mac.lan")
+    data = {"model": {"display_name": "Opus"}}
+    assert strip(render_main(data, items=[])) == f"{ROBOT} Opus"  # opt-in: no line 3 by default
+    monkeypatch.setattr(sl, "SHOW", {"host", "battery", "memory", "load"})
+    # order is fixed; a desktop has no battery, so that segment is left out
+    assert strip(render_main(data, items=[])).splitlines()[1] == f"{sl.CPU} 25% │ {sl.MEMORY} 67% │ {sl.HOST} Mac"
+
+
+def test_machine_stats_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    calls: list[int] = []
+    monkeypatch.setattr(sl, "machine_stats", lambda: calls.append(1) or {"memory": 50.0})
+    monkeypatch.setattr(sl, "SHOW", {"memory"})
+    assert strip(sl.machine_line()[0]) == f"{sl.MEMORY} 50%"
+    sl.machine_line()
+    assert len(calls) == 1
+
+
+def test_load_seg_without_getloadavg(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delattr(sl.os, "getloadavg")  # Windows
+    assert sl.load_seg() == ""
