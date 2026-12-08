@@ -11,7 +11,9 @@ with no dependencies.
 > the subagent row, if you pin that version. To ask for the setting back, see
 > [anthropics/claude-code#109446](https://github.com/anthropics/claude-code/issues/109446).
 
-![cc-statusline in Claude Code](assets/screenshot.png)
+![cc-statusline in Claude Code](assets/screenshot001.png)
+
+![cc-statusline in Claude Code](assets/screenshot002.png)
 
 ## What it shows
 
@@ -119,15 +121,15 @@ cc-statusline render [--subagent] [--bar STYLE] [--show LIST] [--icons SET]   # 
 cc-statusline --version
 ```
 
-| Option                 | Default                    | Description                                                                          |
-| ---------------------- | -------------------------- | ------------------------------------------------------------------------------------ |
-| `--bar STYLE`          | `circles`                  | Bar style: `circles` (Material Design), `circles-fa` (Font Awesome) or `line` (`▬`) |
-| `--show LIST`          |                            | Optional segments, comma-separated: `cost`, `duration`, `description`, `battery`, `load`, `memory`, `host` |
-| `--icons SET`          | `nerd`                     | Icons for subagent status and line 3: `nerd` (Nerd Font) or `emoji`                  |
-| `--refresh-interval N` | `60`                       | `refreshInterval` for statusLine, in seconds; `0` leaves it unset                    |
-| `--settings PATH`      | `~/.claude/settings.json`  | Settings file to write                                                               |
-| `--dry-run`            |                            | Show the changes without writing                                                     |
-| `-f`, `--force`        |                            | Replace a status line set by another tool                                            |
+| Option                 | Default                   | Description                                                                                                |
+| ---------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `--bar STYLE`          | `circles`                 | Bar style: `circles` (Material Design), `circles-fa` (Font Awesome) or `line` (`▬`)                        |
+| `--show LIST`          |                           | Optional segments, comma-separated: `cost`, `duration`, `description`, `battery`, `load`, `memory`, `host` |
+| `--icons SET`          | `nerd`                    | Icons for subagent status and line 3: `nerd` (Nerd Font) or `emoji`                                        |
+| `--refresh-interval N` | `60`                      | `refreshInterval` for statusLine, in seconds; `0` leaves it unset                                          |
+| `--settings PATH`      | `~/.claude/settings.json` | Settings file to write                                                                                     |
+| `--dry-run`            |                           | Show the changes without writing                                                                           |
+| `-f`, `--force`        |                           | Replace a status line set by another tool                                                                  |
 
 ## Development
 
